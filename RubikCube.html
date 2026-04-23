@@ -43,6 +43,25 @@ input::placeholder{color:rgba(140,165,220,.45)}
   box-shadow:0 4px 12px rgba(0,0,0,.3)}
 #error .close{float:right;cursor:pointer;color:rgba(255,200,200,.7);margin-left:8px;font-weight:bold}
 #error .close:hover{color:#fff}
+/* Beginner Method dropdown */
+.bm-wrap{position:relative}
+.bm-toggle{background:rgba(70,50,180,.38);border-color:rgba(140,110,255,.32);display:flex;justify-content:space-between;align-items:center}
+.bm-toggle:hover{background:rgba(90,70,220,.5)}
+#bm-arrow{font-size:11px;transition:transform .18s}
+#bm-menu{max-height:0;overflow:hidden;transition:max-height .22s ease,padding .22s;padding:0 4px;display:grid;gap:5px}
+#bm-menu.open{max-height:110px;padding:6px 4px 2px}
+#bm-menu button{background:rgba(50,80,180,.32)}
+/* Walkthrough panel */
+#walkthrough-panel{margin-top:10px;padding:11px 12px;background:rgba(14,22,55,.78);border:1px solid rgba(100,150,255,.22);border-radius:10px}
+#wt-stage-num{font-size:10px;color:rgba(170,195,255,.5);margin-bottom:3px;letter-spacing:.5px;text-transform:uppercase}
+#wt-name{font-size:13px;font-weight:600;color:#d0e8ff;margin-bottom:6px}
+#wt-desc{font-size:11px;color:rgba(170,195,255,.8);line-height:1.55;margin-bottom:8px}
+#wt-alg-name{font-size:10px;color:rgba(150,200,255,.5);margin-bottom:3px}
+#wt-moves{font-family:'Consolas',monospace;font-size:12px;background:rgba(8,16,44,.7);border:1px solid rgba(100,150,255,.15);border-radius:6px;padding:6px 9px;color:#7cd4ff;word-break:break-all;line-height:1.6;margin-bottom:9px;min-height:26px}
+.wt-btn-row{display:flex;gap:6px}
+.wt-btn-row button{flex:1}
+#wt-next-btn{background:rgba(40,130,80,.4);border-color:rgba(80,200,130,.32)}
+#wt-next-btn:hover{background:rgba(50,160,100,.55)}
 /* SVG rotation hint */
 #rot-hint{position:fixed;pointer-events:none;z-index:200;display:none;filter:drop-shadow(0 0 4px rgba(0,0,0,.7))}
 </style>
@@ -53,8 +72,13 @@ input::placeholder{color:rgba(140,165,220,.45)}
   <div class="grid">
     <button onclick="buildCube()">Reset Cube</button>
     <button onclick="scrambleCube()">Scramble</button>
-    <button onclick="solveCube()">Solve</button>
-    <button onclick="nextSolveStage()">Next Stage</button>
+    <div class="bm-wrap">
+      <button class="bm-toggle" onclick="toggleBeginnerMenu(event)">Beginner Method <span id="bm-arrow">▾</span></button>
+      <div id="bm-menu">
+        <button onclick="solveCube()">Solve</button>
+        <button onclick="startWalkthrough()">Walkthrough</button>
+      </div>
+    </div>
     <button id="soundBtn" onclick="toggleSound()">Sound: On</button>
   </div>
   <hr class="sep">
@@ -63,6 +87,17 @@ input::placeholder{color:rgba(140,165,220,.45)}
     <button onclick="runMoves(document.getElementById('moveInput').value)" style="width:auto;padding:9px 14px">Go</button>
   </div>
   <div id="info">Horizontal drag → U/E/D · Vertical → R/M/L · Diagonal → F/S/B · Empty space → orbit</div>
+  <div id="walkthrough-panel" style="display:none">
+    <div id="wt-stage-num"></div>
+    <div id="wt-name"></div>
+    <div id="wt-desc"></div>
+    <div id="wt-alg-name"></div>
+    <div id="wt-moves"></div>
+    <div class="wt-btn-row">
+      <button id="wt-execute-btn" onclick="walkthroughExecute()">Execute Moves</button>
+      <button id="wt-next-btn" onclick="walkthroughNextStage()" style="display:none">Next Step →</button>
+    </div>
+  </div>
   <div id="progress">
     <div id="progress-label"><span id="progress-text">Solving…</span><span id="progress-count"></span></div>
     <div id="progress-track"><div id="progress-bar"></div></div>
@@ -340,6 +375,10 @@ window.buildCube = function () {
   info("Horizontal drag → U/E/D · Vertical → R/M/L · Diagonal → F/S/B · Empty space → orbit");
   if (typeof _worker !== 'undefined' && _worker) { _worker.terminate(); _worker = null; }
   solveQueue = null;
+  if (typeof walkthroughPlan !== 'undefined') {
+    walkthroughPlan = null;
+    document.getElementById('walkthrough-panel').style.display = 'none';
+  }
   hideProgress();
   clearError();
 };
@@ -446,6 +485,8 @@ window.scrambleCube = function () {
   let n = 0;
   if (typeof _worker !== 'undefined' && _worker) { _worker.terminate(); _worker = null; }
   solveQueue = null;
+  walkthroughPlan = null;
+  document.getElementById('walkthrough-panel').style.display = 'none';
   hideProgress();
   clearError();
   function next() {
@@ -882,7 +923,7 @@ self.onmessage = function(e) {
 // ── Worker management ─────────────────────────────────────────────────────
 let _worker = null;
 
-function startSolver(state, pauseAtStages) {
+function startSolver(state, onPlanReady) {
   if (_worker) { _worker.terminate(); _worker = null; }
   const blob = new Blob([SOLVER_SRC], { type: 'application/javascript' });
   const url  = URL.createObjectURL(blob);
@@ -905,12 +946,9 @@ function startSolver(state, pauseAtStages) {
         return;
       }
       if (!plan.length) { info('Already solved'); hideProgress(); return; }
-      // Planning finished — flash the bar to 100% then hide and start playback.
       setProgress(13, 13, 'Plan ready');
       setTimeout(hideProgress, 400);
-      solveQueue = { stages: plan, stageIdx: 0, moveIdx: 0 };
-      solvePaused = pauseAtStages;
-      playNextMove(pauseAtStages);
+      onPlanReady(plan);
     } else if (d.type === 'error') {
       _worker = null;
       showError('Worker error: ' + d.text);
@@ -927,11 +965,10 @@ function startSolver(state, pauseAtStages) {
   _worker.postMessage({ state });
 }
 
-// ── Playback ──────────────────────────────────────────────────────────
-let solveQueue = null;    // {stages: [...], stageIdx, moveIdx}
-let solvePaused = false;  // Next-Stage mode: pause at stage boundaries
+// ── Auto-solve playback ───────────────────────────────────────────────────
+let solveQueue = null;
 
-function playNextMove(pauseAtStageEnd) {
+function playNextMove() {
   if (!solveQueue) return;
   const { stages } = solveQueue;
   if (solveQueue.stageIdx >= stages.length) {
@@ -941,38 +978,151 @@ function playNextMove(pauseAtStageEnd) {
   }
   const stage = stages[solveQueue.stageIdx];
   if (solveQueue.moveIdx === 0) {
-    const algPart = stage.alg ? ` · ${stage.alg}` : '';
-    info(`${stage.stage}${algPart}\n${stage.moves.join(' ')}`);
+    info(stage.stage + '\n' + stage.moves.join(' '));
   }
   if (solveQueue.moveIdx >= stage.moves.length) {
     solveQueue.stageIdx++;
     solveQueue.moveIdx = 0;
-    if (pauseAtStageEnd) return;
-    return playNextMove(pauseAtStageEnd);
+    return playNextMove();
   }
   const m = stage.moves[solveQueue.moveIdx++];
-  turnFace(m[0], m.slice(1), () => playNextMove(pauseAtStageEnd));
+  turnFace(m[0], m.slice(1), playNextMove);
 }
 
 window.solveCube = function () {
   if (turning) return;
+  closeBMMenu();
   const state = readStateNormalized();
   if (state === SOLVED_STATE) { info('Cube is already solved.'); hideProgress(); return; }
   clearError();
+  hideWalkthrough();
   info('Planning solution… (check console for detailed logs)');
   setProgress(0, 0, 'Planning…');
-  startSolver(state, false);
+  startSolver(state, function (plan) {
+    solveQueue = { stages: plan, stageIdx: 0, moveIdx: 0 };
+    playNextMove();
+  });
 };
 
-window.nextSolveStage = function () {
+// ── Beginner Method menu ──────────────────────────────────────────────────
+let _bmOpen = false;
+
+function closeBMMenu() {
+  _bmOpen = false;
+  const menu  = document.getElementById('bm-menu');
+  const arrow = document.getElementById('bm-arrow');
+  if (menu)  menu.classList.remove('open');
+  if (arrow) arrow.textContent = '▾';
+}
+
+window.toggleBeginnerMenu = function (e) {
+  if (e) e.stopPropagation();
+  _bmOpen = !_bmOpen;
+  document.getElementById('bm-menu').classList.toggle('open', _bmOpen);
+  document.getElementById('bm-arrow').textContent = _bmOpen ? '▴' : '▾';
+};
+
+document.addEventListener('click', function (e) {
+  if (!_bmOpen) return;
+  const wrap = document.querySelector('.bm-wrap');
+  if (wrap && !wrap.contains(e.target)) closeBMMenu();
+});
+
+// ── Walkthrough mode ──────────────────────────────────────────────────────
+let walkthroughPlan = null;
+let walkthroughStageIdx = 0;
+
+function hideWalkthrough() {
+  document.getElementById('walkthrough-panel').style.display = 'none';
+  walkthroughPlan = null;
+}
+
+function getStageDescription(stageName) {
+  if (stageName === 'White cross')
+    return 'Place all 4 white edge pieces to form a cross on the top (white) face. Each edge must also align with its adjacent center color on the sides.';
+  if (stageName.startsWith('White corners'))
+    return 'Insert the next white corner piece into its correct slot in the top layer. The white sticker faces up and the two side stickers match their respective centers.';
+  if (stageName.startsWith('Middle layer'))
+    return 'Slot the next middle-layer edge piece between its two matching center colors without disturbing the completed top layer.';
+  if (stageName.includes('Yellow cross'))
+    return 'Apply the OLL Cross algorithm to form a yellow "+" on the bottom face. A D rotation before each attempt may be needed to align the piece.';
+  if (stageName.includes('Orient last-layer'))
+    return 'Use Sune / anti-Sune to orient all bottom corners until every yellow sticker faces down. Several applications may be required.';
+  if (stageName.includes('Permute last-layer corners'))
+    return 'Use the A-perm to cycle the bottom corner pieces into their correct home positions. The top two layers stay untouched.';
+  if (stageName.includes('Permute last-layer edges'))
+    return 'Use the U-perm to cycle the final edge pieces into place — this is the last step!';
+  return 'Follow the move sequence shown below.';
+}
+
+function showWalkthroughStage(idx) {
+  const stages = walkthroughPlan;
+  if (idx >= stages.length) {
+    hideWalkthrough();
+    info('Cube solved! Well done!');
+    return;
+  }
+  walkthroughStageIdx = idx;
+  const stage = stages[idx];
+  document.getElementById('wt-stage-num').textContent = 'Step ' + (idx + 1) + ' of ' + stages.length;
+  document.getElementById('wt-name').textContent = stage.stage;
+  document.getElementById('wt-desc').textContent = getStageDescription(stage.stage);
+  document.getElementById('wt-alg-name').textContent = stage.alg ? 'Algorithm: ' + stage.alg : '';
+  document.getElementById('wt-moves').textContent = stage.moves.join(' ') || '(No moves needed)';
+  const execBtn = document.getElementById('wt-execute-btn');
+  const nextBtn = document.getElementById('wt-next-btn');
+  execBtn.style.display = '';
+  execBtn.disabled = false;
+  execBtn.textContent = 'Execute Moves';
+  nextBtn.style.display = 'none';
+  nextBtn.textContent = idx >= stages.length - 1 ? 'Finish!' : 'Next Step →';
+  document.getElementById('walkthrough-panel').style.display = 'block';
+  info('');
+}
+
+window.walkthroughExecute = function () {
   if (turning) return;
-  if (solveQueue) { playNextMove(true); return; }
+  const stage = walkthroughPlan[walkthroughStageIdx];
+  const execBtn = document.getElementById('wt-execute-btn');
+  const nextBtn = document.getElementById('wt-next-btn');
+  execBtn.disabled = true;
+  if (!stage.moves.length) {
+    nextBtn.style.display = '';
+    return;
+  }
+  let i = 0;
+  function nextMove() {
+    if (i >= stage.moves.length) {
+      nextBtn.style.display = '';
+      return;
+    }
+    const m = stage.moves[i++];
+    turnFace(m[0], m.slice(1), nextMove);
+  }
+  nextMove();
+};
+
+window.walkthroughNextStage = function () {
+  if (turning) return;
+  showWalkthroughStage(walkthroughStageIdx + 1);
+};
+
+window.startWalkthrough = function () {
+  if (turning) return;
+  closeBMMenu();
   const state = readStateNormalized();
   if (state === SOLVED_STATE) { info('Cube is already solved.'); hideProgress(); return; }
   clearError();
-  info('Planning solution… (check console for detailed logs)');
+  hideWalkthrough();
+  solveQueue = null;
+  info('Planning walkthrough…');
   setProgress(0, 0, 'Planning…');
-  startSolver(state, true);
+  startSolver(state, function (plan) {
+    walkthroughPlan = plan.filter(function (s) { return s.moves.length > 0; });
+    if (!walkthroughPlan.length) { info('Already solved'); return; }
+    walkthroughStageIdx = 0;
+    showWalkthroughStage(0);
+  });
 };
 
 // ── Raycaster helpers ─────────────────────────────────────────────────────
