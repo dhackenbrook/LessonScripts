@@ -1,0 +1,1240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Rubik's Cube</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;font-family:'Segoe UI',Arial,sans-serif;background:#0d1117;color:#fff}
+#ui{
+  position:absolute;top:16px;left:16px;z-index:10;
+  background:rgba(8,12,26,.88);padding:16px;border-radius:16px;
+  max-width:290px;backdrop-filter:blur(12px);
+  border:1px solid rgba(255,255,255,.07);
+  box-shadow:0 8px 32px rgba(0,0,0,.6)
+}
+h2{margin:0 0 12px;font-size:17px;letter-spacing:.5px;color:#d8e8ff;font-weight:600}
+button{
+  cursor:pointer;width:100%;padding:9px 12px;border:1px solid rgba(100,150,255,.18);
+  border-radius:8px;background:rgba(50,90,200,.28);color:#bdd4ff;
+  font-size:13px;font-weight:500;transition:background .15s,transform .1s
+}
+button:hover{background:rgba(70,120,255,.42)}
+button:active{transform:scale(.97)}
+input{
+  flex:1;padding:9px 10px;border:1px solid rgba(100,150,255,.2);
+  border-radius:8px;background:rgba(15,25,55,.85);color:#bdd4ff;
+  font-size:13px;outline:none
+}
+input::placeholder{color:rgba(140,165,220,.45)}
+#info{font-size:12px;line-height:1.5;margin-top:10px;min-height:36px;color:rgba(170,195,255,.65)}
+.grid{display:grid;gap:6px}
+.sep{margin:10px 0;border:none;border-top:1px solid rgba(255,255,255,.06)}
+/* Solution progress bar */
+#progress{margin-top:10px;display:none}
+#progress-label{font-size:11px;color:rgba(170,195,255,.7);margin-bottom:4px;display:flex;justify-content:space-between}
+#progress-track{background:rgba(30,45,90,.5);border-radius:6px;height:7px;overflow:hidden;border:1px solid rgba(100,150,255,.15)}
+#progress-bar{background:linear-gradient(90deg,#4ea5ff,#7cd4ff);height:100%;width:0%;transition:width .15s ease-out;border-radius:6px}
+#progress-bar.done{background:linear-gradient(90deg,#34c264,#78e0a0)}
+/* Error panel */
+#error{display:none;margin-top:10px;padding:9px 11px;border-radius:8px;font-size:12px;line-height:1.4;
+  background:rgba(120,30,30,.85);color:#ffd0d0;border:1px solid rgba(255,120,120,.35);
+  box-shadow:0 4px 12px rgba(0,0,0,.3)}
+#error .close{float:right;cursor:pointer;color:rgba(255,200,200,.7);margin-left:8px;font-weight:bold}
+#error .close:hover{color:#fff}
+/* SVG rotation hint */
+#rot-hint{position:fixed;pointer-events:none;z-index:200;display:none;filter:drop-shadow(0 0 4px rgba(0,0,0,.7))}
+</style>
+</head>
+<body>
+<div id="ui">
+  <h2>Rubik's Cube</h2>
+  <div class="grid">
+    <button onclick="buildCube()">Reset Cube</button>
+    <button onclick="scrambleCube()">Scramble</button>
+    <button onclick="solveCube()">Solve</button>
+    <button onclick="nextSolveStage()">Next Stage</button>
+    <button id="soundBtn" onclick="toggleSound()">Sound: On</button>
+  </div>
+  <hr class="sep">
+  <div style="display:flex;gap:6px">
+    <input id="moveInput" placeholder="e.g. R U R' U' M E' S2 L B'">
+    <button onclick="runMoves(document.getElementById('moveInput').value)" style="width:auto;padding:9px 14px">Go</button>
+  </div>
+  <div id="info">Horizontal drag → U/E/D · Vertical → R/M/L · Diagonal → F/S/B · Empty space → orbit</div>
+  <div id="progress">
+    <div id="progress-label"><span id="progress-text">Solving…</span><span id="progress-count"></span></div>
+    <div id="progress-track"><div id="progress-bar"></div></div>
+  </div>
+  <div id="error"><span class="close" onclick="clearError()">×</span><span id="error-text"></span></div>
+</div>
+
+<!-- Curved arrow rotation hint (shown during face drag) -->
+<svg id="rot-hint" width="90" height="90" viewBox="0 0 90 90">
+  <defs>
+    <marker id="ah" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
+      <polygon points="0 0, 9 3.5, 0 7" fill="rgba(255,255,255,0.92)"/>
+    </marker>
+  </defs>
+  <!-- CW arc: top → clockwise 270° → left  (sweep=1 = CW in SVG screen coords) -->
+  <path id="arc-cw" display="none"
+    d="M45,15 A30,30 0 1,1 15,45"
+    fill="none" stroke="rgba(255,255,255,0.88)" stroke-width="3.5"
+    stroke-linecap="round" marker-end="url(#ah)"/>
+  <!-- CCW arc: left → counterclockwise 270° → top  (sweep=0 = CCW) -->
+  <path id="arc-ccw" display="none"
+    d="M15,45 A30,30 0 1,0 45,15"
+    fill="none" stroke="rgba(255,255,255,0.88)" stroke-width="3.5"
+    stroke-linecap="round" marker-end="url(#ah)"/>
+</svg>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+// ── Renderer ─────────────────────────────────────────────────────────────
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.15;
+
+// Register OUR pointer listeners BEFORE appending (and before OrbitControls),
+// so they fire first — allowing stopImmediatePropagation to block OrbitControls.
+const canvas = renderer.domElement;
+canvas.style.cursor = 'default';
+attachPointerListeners(); // defined below
+document.body.appendChild(canvas);
+
+// ── Scene & Camera ────────────────────────────────────────────────────────
+const scene  = new THREE.Scene();
+scene.background = new THREE.Color(0x0d1117);
+scene.fog = new THREE.FogExp2(0x0d1117, 0.018);
+
+const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 200);
+camera.position.set(6.5, 5.5, 8.5);
+
+// ── Controls (registered AFTER our listeners so our handlers fire first) ──
+const controls = new THREE.OrbitControls(camera, canvas);
+controls.enableDamping  = true;
+controls.dampingFactor  = 0.07;
+controls.enablePan      = false;
+controls.minDistance    = 4;
+controls.maxDistance    = 22;
+
+// ── Lighting ──────────────────────────────────────────────────────────────
+scene.add(new THREE.AmbientLight(0xc8d8ff, 0.55));
+
+const hemi = new THREE.HemisphereLight(0x99aaff, 0x334466, 0.45);
+scene.add(hemi);
+
+const key = new THREE.DirectionalLight(0xffffff, 2.0);
+key.position.set(9, 15, 11);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+key.shadow.camera.near   = 0.5;
+key.shadow.camera.far    = 60;
+key.shadow.camera.left   = -8;
+key.shadow.camera.right  = 8;
+key.shadow.camera.top    = 8;
+key.shadow.camera.bottom = -8;
+key.shadow.bias = -0.0008;
+scene.add(key);
+
+const fill = new THREE.DirectionalLight(0x5577dd, 0.7);
+fill.position.set(-9, 3, -7);
+scene.add(fill);
+
+const rim = new THREE.DirectionalLight(0xffffff, 0.25);
+rim.position.set(0, -8, -10);
+scene.add(rim);
+
+// Shadow ground
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(40, 40),
+  new THREE.MeshStandardMaterial({ color: 0x090d1a, roughness: 1 })
+);
+ground.rotation.x = -Math.PI / 2;
+ground.position.y = -2.6;
+ground.receiveShadow = true;
+scene.add(ground);
+
+// ── Cube constants ────────────────────────────────────────────────────────
+const GAP       = 1.05;
+const BODY_SIZE = 0.91;
+const STK_SIZE  = 0.75;
+const STK_THICK = 0.022;
+
+const FACE_COLORS = {
+  px: 0xff6200,
+  nx: 0xcc1111,
+  py: 0xf5f5f5,
+  ny: 0xffdd00,
+  pz: 0x00a000,
+  nz: 0x0055dd,
+};
+
+const BODY_GEO = new THREE.BoxGeometry(BODY_SIZE, BODY_SIZE, BODY_SIZE);
+const STK_GEO  = new THREE.BoxGeometry(STK_SIZE,  STK_SIZE,  STK_THICK);
+
+const BODY_MAT = new THREE.MeshPhysicalMaterial({
+  color: 0x111111, roughness: 0.90, metalness: 0.08,
+  clearcoat: 0.25, clearcoatRoughness: 0.55,
+});
+
+function stickerMat(hex) {
+  return new THREE.MeshPhysicalMaterial({
+    color: hex, roughness: 0.10, metalness: 0.00,
+    clearcoat: 1.00, clearcoatRoughness: 0.08,
+    emissive: new THREE.Color(hex).multiplyScalar(0.04),
+  });
+}
+
+// ── State ─────────────────────────────────────────────────────────────────
+let cubelets  = [];
+let turning   = false;   // true while any animation is running
+
+function info(msg) { document.getElementById('info').textContent = msg; }
+
+// ── Progress bar + error panel helpers ───────────────────────────────────
+function setProgress(current, total, label) {
+  const p   = document.getElementById('progress');
+  const bar = document.getElementById('progress-bar');
+  const txt = document.getElementById('progress-text');
+  const cnt = document.getElementById('progress-count');
+  p.style.display = 'block';
+  bar.classList.remove('done');
+  const pct = total > 0 ? Math.min(100, Math.round((current / total) * 100)) : 0;
+  bar.style.width = pct + '%';
+  txt.textContent = label || 'Solving…';
+  cnt.textContent = total > 0 ? (current + ' / ' + total) : '';
+  if (total > 0 && current >= total) bar.classList.add('done');
+}
+function hideProgress() {
+  document.getElementById('progress').style.display = 'none';
+}
+window.showError = function (msg) {
+  document.getElementById('error-text').textContent = msg;
+  document.getElementById('error').style.display = 'block';
+};
+window.clearError = function () {
+  document.getElementById('error').style.display = 'none';
+};
+
+// ── Audio: procedurally-synthesized plastic clicks & snaps ────────────────
+// AudioContext is created lazily on first interaction (browser autoplay rules).
+let audioCtx = null;
+let soundMuted = false;
+try { soundMuted = localStorage.getItem('rubikSoundMuted') === 'true'; } catch (e) {}
+
+function ensureAudio() {
+  if (soundMuted) return false;
+  if (!audioCtx) {
+    try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); }
+    catch (e) { return false; }
+  }
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  return true;
+}
+
+// Short plastic "tick": band-passed decaying noise burst around ~2.5 kHz.
+function playClick(strength = 1, freqBase = 2300) {
+  if (!ensureAudio()) return;
+  const t = audioCtx.currentTime;
+  const dur = 0.045;
+  const n = Math.floor(audioCtx.sampleRate * dur);
+  const buf = audioCtx.createBuffer(1, n, audioCtx.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) {
+    data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (n * 0.18));
+  }
+  const src = audioCtx.createBufferSource();
+  src.buffer = buf;
+  const filter = audioCtx.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.frequency.value = freqBase + (Math.random() - 0.5) * 600;
+  filter.Q.value = 2.5;
+  const gain = audioCtx.createGain();
+  gain.gain.setValueAtTime(0.06 * strength, t);
+  gain.gain.exponentialRampToValueAtTime(0.0005, t + dur);
+  src.connect(filter).connect(gain).connect(audioCtx.destination);
+  src.start(t);
+  src.stop(t + dur);
+}
+
+// Pieces locking into place: low thud (sine sweep) + a softer click on top.
+function playSnap() {
+  if (!ensureAudio()) return;
+  const t = audioCtx.currentTime;
+  const osc = audioCtx.createOscillator();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(95 + Math.random() * 25, t);
+  osc.frequency.exponentialRampToValueAtTime(45, t + 0.05);
+  const og = audioCtx.createGain();
+  og.gain.setValueAtTime(0.085, t);
+  og.gain.exponentialRampToValueAtTime(0.0005, t + 0.07);
+  osc.connect(og).connect(audioCtx.destination);
+  osc.start(t);
+  osc.stop(t + 0.08);
+  playClick(1.0, 2800);
+}
+
+window.toggleSound = function () {
+  soundMuted = !soundMuted;
+  const btn = document.getElementById('soundBtn');
+  if (btn) btn.textContent = 'Sound: ' + (soundMuted ? 'Off' : 'On');
+  try { localStorage.setItem('rubikSoundMuted', soundMuted ? 'true' : 'false'); } catch (e) {}
+  if (!soundMuted) ensureAudio();
+};
+
+function clearCube() {
+  cubelets.forEach(g => {
+    g.children.forEach(o => { if (o !== g.children[0]) o.material.dispose(); });
+    scene.remove(g);
+  });
+  cubelets = [];
+}
+
+function easeInOut(t) { return t < 0.5 ? 2*t*t : -1 + (4-2*t)*t; }
+
+// ── Cubelet builder ───────────────────────────────────────────────────────
+function makeCubelet(x, y, z) {
+  const grp  = new THREE.Group();
+  const body = new THREE.Mesh(BODY_GEO, BODY_MAT);
+  body.castShadow = body.receiveShadow = true;
+  grp.add(body);
+
+  const half = BODY_SIZE / 2;
+  const o    = half + STK_THICK / 2;
+
+  function addSticker(col, face, px, py, pz, rx, ry, rz) {
+    const m = new THREE.Mesh(STK_GEO, stickerMat(col));
+    m.position.set(px, py, pz);
+    m.rotation.set(rx, ry, rz);
+    m.castShadow = true;
+    m.userData.color = face;
+    grp.add(m);
+  }
+
+  if (x ===  1) addSticker(FACE_COLORS.px, 'R',  o, 0, 0,  0,           Math.PI/2, 0);
+  if (x === -1) addSticker(FACE_COLORS.nx, 'L', -o, 0, 0,  0,          -Math.PI/2, 0);
+  if (y ===  1) addSticker(FACE_COLORS.py, 'U',  0, o, 0, -Math.PI/2,   0,         0);
+  if (y === -1) addSticker(FACE_COLORS.ny, 'D',  0,-o, 0,  Math.PI/2,   0,         0);
+  if (z ===  1) addSticker(FACE_COLORS.pz, 'F',  0, 0, o,  0,           0,         0);
+  if (z === -1) addSticker(FACE_COLORS.nz, 'B',  0, 0,-o,  0,           Math.PI,   0);
+
+  grp.position.set(x * GAP, y * GAP, z * GAP);
+  scene.add(grp);
+  cubelets.push(grp);
+}
+
+// ── Build / Reset ─────────────────────────────────────────────────────────
+window.buildCube = function () {
+  clearCube();
+  for (let x = -1; x <= 1; x++)
+    for (let y = -1; y <= 1; y++)
+      for (let z = -1; z <= 1; z++)
+        makeCubelet(x, y, z);
+  info("Horizontal drag → U/E/D · Vertical → R/M/L · Diagonal → F/S/B · Empty space → orbit");
+  if (typeof _worker !== 'undefined' && _worker) { _worker.terminate(); _worker = null; }
+  solveQueue = null;
+  hideProgress();
+  clearError();
+};
+
+// ── Face helpers (all 6 faces: U D R L F B) ──────────────────────────────
+const eps = 0.25;
+
+function layerFilter(c, face) {
+  if (face === 'U') return c.position.y >  GAP - eps;
+  if (face === 'D') return c.position.y < -GAP + eps;
+  if (face === 'R') return c.position.x >  GAP - eps;
+  if (face === 'L') return c.position.x < -GAP + eps;
+  if (face === 'F') return c.position.z >  GAP - eps;
+  if (face === 'B') return c.position.z < -GAP + eps;
+  if (face === 'M') return Math.abs(c.position.x) < eps;   // middle slice (like L)
+  if (face === 'E') return Math.abs(c.position.y) < eps;   // equatorial slice (like D)
+  if (face === 'S') return Math.abs(c.position.z) < eps;   // standing slice (like F)
+  return false;
+}
+
+function applyRot(pivot, face, a) {
+  if (face === 'U') pivot.rotation.y = -a;
+  if (face === 'D') pivot.rotation.y =  a;   // CCW
+  if (face === 'R') pivot.rotation.x = -a;
+  if (face === 'L') pivot.rotation.x =  a;
+  if (face === 'F') pivot.rotation.z = -a;
+  if (face === 'B') pivot.rotation.z =  a;
+  if (face === 'M') pivot.rotation.x =  a;   // same direction as L
+  if (face === 'E') pivot.rotation.y = -a;   // CW
+  if (face === 'S') pivot.rotation.z = -a;   // same direction as F
+}
+
+// ── Animated face turn (used by button/sequence/scramble) ─────────────────
+window.turnFace = function (face, suffix, done) {
+  if (turning) return;
+  if (typeof suffix === 'function') { done = suffix; suffix = ''; }
+  suffix = suffix || '';
+  turning = true;
+  playClick();
+
+  const pivot = new THREE.Group();
+  scene.add(pivot);
+  const layer = [];
+  cubelets.forEach(c => { if (layerFilter(c, face)) { layer.push(c); pivot.attach(c); } });
+
+  const dir        = suffix === "'" ? -1 : 1;
+  const mult       = suffix === '2' ?  2 : 1;
+  const totalAngle = (Math.PI / 2) * mult * dir;
+  const duration   = 340;
+  let   startTime  = null;
+
+  // Ratchet during the animated turn too, so scramble/solve playback has
+  // the same internal-click feel as dragging.
+  const TICK_STEP  = Math.PI / 10;
+  let   lastTickBin = 0;
+
+  function tick(ts) {
+    if (!startTime) startTime = ts;
+    const t = Math.min((ts - startTime) / duration, 1);
+    const ang = easeInOut(t) * totalAngle;
+    applyRot(pivot, face, ang);
+
+    const bin = Math.floor(ang / TICK_STEP);
+    if (bin !== lastTickBin) {
+      playClick(1.6, 2400 + Math.random() * 500);
+      lastTickBin = bin;
+    }
+
+    if (t < 1) { requestAnimationFrame(tick); return; }
+    finalizePivot(pivot, layer);
+    turning = false;
+    if (done) done();
+  }
+  requestAnimationFrame(tick);
+};
+
+function finalizePivot(pivot, layer) {
+  while (pivot.children.length) scene.attach(pivot.children[0]);
+  scene.remove(pivot);
+  layer.forEach(c => {
+    c.position.x = Math.round(c.position.x / GAP) * GAP;
+    c.position.y = Math.round(c.position.y / GAP) * GAP;
+    c.position.z = Math.round(c.position.z / GAP) * GAP;
+  });
+  playSnap();
+}
+
+// ── Move sequence runner ──────────────────────────────────────────────────
+window.runMoves = function (seq) {
+  if (!seq) return;
+  const moves = seq.trim().split(/\s+/).filter(Boolean);
+  let i = 0;
+  function next() {
+    if (i >= moves.length) return;
+    const t = moves[i++];
+    turnFace(t[0], t.slice(1), next);
+  }
+  next();
+};
+
+// ── Scramble ──────────────────────────────────────────────────────────────
+window.scrambleCube = function () {
+  const opts = ['U',"U'",'D',"D'",'R',"R'",'L',"L'",'F',"F'",'B',"B'"];
+  let n = 0;
+  if (typeof _worker !== 'undefined' && _worker) { _worker.terminate(); _worker = null; }
+  solveQueue = null;
+  hideProgress();
+  clearError();
+  function next() {
+    if (n >= 20) { info('Cube scrambled!'); return; }
+    const m = opts[Math.floor(Math.random() * opts.length)];
+    turnFace(m[0], m.slice(1), () => { n++; next(); });
+  }
+  info('Scrambling…');
+  next();
+};
+
+// ═══════════════════════════════════════════════════════════════════════
+//  BEGINNER METHOD SOLVER — runs in a Web Worker so the UI never freezes.
+//  Each depth iteration is logged to the info panel + browser console.
+// ═══════════════════════════════════════════════════════════════════════
+
+// ── Facelet indexing (Singmaster order) ───────────────────────────────
+//     U 0-8,  R 9-17,  F 18-26,  D 27-35,  L 36-44,  B 45-53
+//
+//                U0 U1 U2
+//                U3 U4 U5
+//                U6 U7 U8
+//     L0 L1 L2   F0 F1 F2   R0 R1 R2   B0 B1 B2
+//     L3 L4 L5   F3 F4 F5   R3 R4 R5   B3 B4 B5
+//     L6 L7 L8   F6 F7 F8   R6 R7 R8   B6 B7 B8
+//                D0 D1 D2
+//                D3 D4 D5
+//                D6 D7 D8
+function facelet(face, x, y, z) {
+  switch (face) {
+    case 'U': return  0 + (z + 1) * 3 + (x + 1);
+    case 'R': return  9 + (1 - y) * 3 + (1 - z);
+    case 'F': return 18 + (1 - y) * 3 + (x + 1);
+    case 'D': return 27 + (1 - z) * 3 + (x + 1);
+    case 'L': return 36 + (1 - y) * 3 + (z + 1);
+    case 'B': return 45 + (1 - y) * 3 + (1 - x);
+  }
+}
+const SOLVED_STATE = 'UUUUUUUUU' + 'RRRRRRRRR' + 'FFFFFFFFF'
+                   + 'DDDDDDDDD' + 'LLLLLLLLL' + 'BBBBBBBBB';
+
+// ── Read cube state from the 3D scene ─────────────────────────────────
+const _wp = new THREE.Vector3();
+function readState() {
+  const s = new Array(54).fill('?');
+  for (const grp of cubelets) {
+    for (const child of grp.children) {
+      if (!child.userData || !child.userData.color) continue;
+      child.getWorldPosition(_wp);
+      const gx = _wp.x / GAP, gy = _wp.y / GAP, gz = _wp.z / GAP;
+      const cx = Math.round(gx), cy = Math.round(gy), cz = Math.round(gz);
+      const dx = gx - cx, dy = gy - cy, dz = gz - cz;
+      const ax = Math.abs(dx), ay = Math.abs(dy), az = Math.abs(dz);
+      let face;
+      if (ay >= ax && ay >= az) face = dy > 0 ? 'U' : 'D';
+      else if (ax >= az)        face = dx > 0 ? 'R' : 'L';
+      else                      face = dz > 0 ? 'F' : 'B';
+      s[facelet(face, cx, cy, cz)] = child.userData.color;
+    }
+  }
+  return s.join('');
+}
+
+// Read state with center-based relabeling. Slice moves (M/E/S) permute
+// centers, so the physical-solved state no longer matches 'UUU…RRR…'.
+// We relabel every sticker by its current-center-position, so the solver
+// always sees state[4]='U', state[13]='R', etc. — meaning SOLVED_STATE is
+// always the goal, regardless of how centers were rotated.
+function readStateNormalized() {
+  const raw = readState();
+  // state indices of the 6 center stickers (Singmaster order)
+  // U=4, R=13, F=22, D=31, L=40, B=49
+  const map = {};
+  map[raw[4]]  = 'U';
+  map[raw[13]] = 'R';
+  map[raw[22]] = 'F';
+  map[raw[31]] = 'D';
+  map[raw[40]] = 'L';
+  map[raw[49]] = 'B';
+  let out = '';
+  for (let i = 0; i < raw.length; i++) out += (map[raw[i]] || raw[i]);
+  return out;
+}
+
+// ── Solver Web Worker source ──────────────────────────────────────────
+// All heavy computation runs here so the UI thread stays responsive.
+// postMessage({ type:'log', text }) → shown in info panel + console
+// postMessage({ type:'done', result }) → triggers playback
+// postMessage({ type:'error', text }) → shown as error
+const SOLVER_SRC = (function () { /*
+'use strict';
+const SOLVED_STATE = 'UUUUUUUUU' + 'RRRRRRRRR' + 'FFFFFFFFF' + 'DDDDDDDDD' + 'LLLLLLLLL' + 'BBBBBBBBB';
+
+function facelet(face, x, y, z) {
+  switch (face) {
+    case 'U': return  0 + (z + 1) * 3 + (x + 1);
+    case 'R': return  9 + (1 - y) * 3 + (1 - z);
+    case 'F': return 18 + (1 - y) * 3 + (x + 1);
+    case 'D': return 27 + (1 - z) * 3 + (x + 1);
+    case 'L': return 36 + (1 - y) * 3 + (z + 1);
+    case 'B': return 45 + (1 - y) * 3 + (1 - x);
+  }
+}
+const ROT = {
+  U: function(p) { return [-p[2], p[1],  p[0]]; },
+  D: function(p) { return [ p[2], p[1], -p[0]]; },
+  R: function(p) { return [ p[0], p[2], -p[1]]; },
+  L: function(p) { return [ p[0],-p[2],  p[1]]; },
+  F: function(p) { return [ p[1],-p[0],  p[2]]; },
+  B: function(p) { return [-p[1], p[0],  p[2]]; },
+};
+const IN_LAYER = {
+  U: function(p) { return p[1] ===  1; },
+  D: function(p) { return p[1] === -1; },
+  R: function(p) { return p[0] ===  1; },
+  L: function(p) { return p[0] === -1; },
+  F: function(p) { return p[2] ===  1; },
+  B: function(p) { return p[2] === -1; },
+};
+function buildPerm(move) {
+  var P = Array.from({ length: 54 }, function(_, i) { return i; });
+  var rot = ROT[move], inLayer = IN_LAYER[move];
+  var dirs = { U:[0,1,0], D:[0,-1,0], R:[1,0,0], L:[-1,0,0], F:[0,0,1], B:[0,0,-1] };
+  function faceOf(d) {
+    return d[1]===1?'U' : d[1]===-1?'D' : d[0]===1?'R' : d[0]===-1?'L' : d[2]===1?'F' : 'B';
+  }
+  for (var x = -1; x <= 1; x++)
+    for (var y = -1; y <= 1; y++)
+      for (var z = -1; z <= 1; z++) {
+        if (!inLayer([x, y, z])) continue;
+        var rotated = rot([x, y, z]);
+        var nx = rotated[0], ny = rotated[1], nz = rotated[2];
+        var dkeys = Object.keys(dirs);
+        for (var di = 0; di < dkeys.length; di++) {
+          var f = dkeys[di], d = dirs[f];
+          if (d[0] ===  1 && x !==  1) continue;
+          if (d[0] === -1 && x !== -1) continue;
+          if (d[1] ===  1 && y !==  1) continue;
+          if (d[1] === -1 && y !== -1) continue;
+          if (d[2] ===  1 && z !==  1) continue;
+          if (d[2] === -1 && z !== -1) continue;
+          var src = facelet(f, x, y, z);
+          var nd = rot(d);
+          var dst = facelet(faceOf(nd), nx, ny, nz);
+          P[dst] = src;
+        }
+      }
+  return P;
+}
+var PERM = {};
+var PERM_FACES = ['U','D','R','L','F','B'];
+for (var _pi = 0; _pi < PERM_FACES.length; _pi++) PERM[PERM_FACES[_pi]] = buildPerm(PERM_FACES[_pi]);
+
+function applyMove(state, mv) {
+  var face = mv[0], suf = mv.slice(1);
+  var times = suf === "'" ? 3 : suf === '2' ? 2 : 1;
+  var P = PERM[face];
+  var s = state;
+  for (var k = 0; k < times; k++) {
+    var t = '';
+    for (var i = 0; i < 54; i++) t += s[P[i]];
+    s = t;
+  }
+  return s;
+}
+function applySeq(state, seq) {
+  var moves = seq.trim().split(' ').filter(function(m) { return m.length > 0; });
+  return moves.reduce(function(s, m) { return applyMove(s, m); }, state);
+}
+
+var CROSS_EDGES = [
+  { u: 7, side: 19, sc: 'F' },
+  { u: 5, side: 10, sc: 'R' },
+  { u: 1, side: 46, sc: 'B' },
+  { u: 3, side: 37, sc: 'L' },
+];
+var WHITE_CORNERS = [
+  { u: 8, a: 20, b:  9, ac: 'F', bc: 'R' },
+  { u: 2, a: 11, b: 45, ac: 'R', bc: 'B' },
+  { u: 0, a: 47, b: 36, ac: 'B', bc: 'L' },
+  { u: 6, a: 38, b: 18, ac: 'L', bc: 'F' },
+];
+var MIDDLE_EDGES = [
+  { a: 23, b: 12, ac: 'F', bc: 'R' },
+  { a: 21, b: 41, ac: 'F', bc: 'L' },
+  { a: 48, b: 14, ac: 'B', bc: 'R' },
+  { a: 50, b: 39, ac: 'B', bc: 'L' },
+];
+
+function crossOK(st) {
+  return CROSS_EDGES.every(function(e) { return st[e.u]==='U' && st[e.side]===e.sc; });
+}
+function cornersOK(st, n) {
+  if (n === undefined) n = 4;
+  return WHITE_CORNERS.slice(0,n).every(function(c) {
+    return st[c.u]==='U' && st[c.a]===c.ac && st[c.b]===c.bc;
+  });
+}
+function middleOK(st, n) {
+  if (n === undefined) n = 4;
+  return MIDDLE_EDGES.slice(0,n).every(function(e) { return st[e.a]===e.ac && st[e.b]===e.bc; });
+}
+function f2lOK(st)       { return crossOK(st) && cornersOK(st) && middleOK(st); }
+function yellowCross(st) { return st[28]==='D' && st[30]==='D' && st[32]==='D' && st[34]==='D'; }
+function yellowFace(st)  { return [27,28,29,30,31,32,33,34,35].every(function(i){ return st[i]==='D'; }); }
+function solved(st)      { return st === SOLVED_STATE; }
+
+var OPP = { U:'D', D:'U', R:'L', L:'R', F:'B', B:'F' };
+var AXIS_ORDER = { U:0, D:0, R:1, L:1, F:2, B:2 };
+
+function makeHeuristic(targets) {
+  return function(st) {
+    var bad = 0;
+    for (var i = 0; i < targets.length; i++) if (st[targets[i][0]] !== targets[i][1]) bad++;
+    return Math.ceil(bad / 4);
+  };
+}
+
+var _nodes = 0;
+
+function idas(state, goalTest, maxDepth, heuristic, label) {
+  var h0 = heuristic ? heuristic(state) : 0;
+  for (var d = Math.max(0, h0); d <= maxDepth; d++) {
+    _nodes = 0;
+    var r = dfs(state, d, null, [], goalTest, heuristic);
+    var msg = label + ' | depth ' + d + ' | ' + _nodes + ' nodes' + (r ? ' | FOUND: ' + r.join(' ') : '');
+    self.postMessage({ type: 'log', text: msg });
+    console.log('[Solver]', msg);
+    if (r) return r;
+  }
+  self.postMessage({ type: 'log', text: label + ' | FAILED at maxDepth=' + maxDepth });
+  console.warn('[Solver] FAILED', label, 'maxDepth=' + maxDepth);
+  return null;
+}
+
+function dfs(s, d, last, path, goalTest, heuristic) {
+  _nodes++;
+  if (goalTest(s)) return path.slice();
+  if (d === 0) return null;
+  if (heuristic && heuristic(s) > d) return null;
+  var faces = ['U','D','R','L','F','B'];
+  for (var fi = 0; fi < faces.length; fi++) {
+    var f = faces[fi];
+    if (f === last) continue;
+    if (last && OPP[f] === last && AXIS_ORDER[f] < AXIS_ORDER[last]) continue;
+    var sufs = ['', "'", '2'];
+    for (var si = 0; si < sufs.length; si++) {
+      var m = f + sufs[si];
+      var ns = applyMove(s, m);
+      path.push(m);
+      var r = dfs(ns, d - 1, f, path, goalTest, heuristic);
+      if (r) return r;
+      path.pop();
+    }
+  }
+  return null;
+}
+
+var ALGS = {
+  OLL_CROSS:  "B R D R' D' B'",
+  // Right-handed OLL corner pair (Sune + anti-Sune on R side).
+  SUNE:        "R D R' D R D2 R'",
+  ANTI_SUNE:   "R D2 R' D' R D' R'",
+  // Left-handed mirror pair (using L side) — expands reachable state space
+  // so BFS can handle every OLL corner case in a few steps.
+  SUNE_L:      "L' D' L D' L' D2 L",
+  ANTI_SUNE_L: "L' D2 L D L' D L",
+  // H-case OLL (4 corners, 2 diagonal pairs): F (R U R' U')×3 F' → D form.
+  H_OLL:       "B R D R' D' R D R' D' R D R' D' B'",
+  // Pi-case OLL (4 corners in "P" pattern).
+  PI_OLL:      "R D2 R' D' R D R' D' R D' R'",
+  // Aa-perm on D-layer: pure 3-corner cycle, preserves F2L+OLL edges.
+  A_PERM:     "R' B R' F2 R B' R' F2 R2",
+  A_PERM_INV: "R2 F2 R B R' F2 R B' R",
+  // Ua-perm on D-layer: pure 3-edge cycle, preserves corners.
+  U_PERM:     "R D' R D R D R D' R' D' R2",
+  U_PERM_INV: "R2 D R D R' D' R' D' R' D R'",
+};
+
+// BFS over D-rotations and named algorithm applications.
+// Each "step" is one D move OR one full algorithm. State space is tiny
+// (a few hundred states for last-layer work) so this finishes instantly.
+function algBFS(s, goalTest, algKeys, maxSteps, label) {
+  if (goalTest(s)) {
+    self.postMessage({ type: 'log', text: label + ' | already done' });
+    return [];
+  }
+  var drots = ['D', "D'", 'D2'];
+  var queue = [{ s: s, moves: [] }];
+  var seen = {};
+  seen[s] = true;
+
+  for (var step = 0; step < maxSteps; step++) {
+    var next = [];
+    for (var qi = 0; qi < queue.length; qi++) {
+      var cur = queue[qi];
+      // Try each D rotation
+      for (var di = 0; di < drots.length; di++) {
+        var ns = applyMove(cur.s, drots[di]);
+        var nm = cur.moves.concat([drots[di]]);
+        if (goalTest(ns)) {
+          self.postMessage({ type: 'log', text: label + ' | found (step ' + (step+1) + '): ' + nm.join(' ') });
+          return nm;
+        }
+        if (!seen[ns]) { seen[ns] = true; next.push({ s: ns, moves: nm }); }
+      }
+      // Try each algorithm
+      for (var ai = 0; ai < algKeys.length; ai++) {
+        var algStr = ALGS[algKeys[ai]];
+        var ms = algStr.split(' ').filter(function(m) { return m.length > 0; });
+        var ns = ms.reduce(function(st, m) { return applyMove(st, m); }, cur.s);
+        var nm = cur.moves.concat(ms);
+        if (goalTest(ns)) {
+          self.postMessage({ type: 'log', text: label + ' | found (step ' + (step+1) + '): ' + nm.join(' ') });
+          return nm;
+        }
+        if (!seen[ns]) { seen[ns] = true; next.push({ s: ns, moves: nm }); }
+      }
+    }
+    self.postMessage({ type: 'log', text: label + ' | step ' + step + ' explored, queue=' + next.length });
+    queue = next;
+    if (queue.length === 0) break;
+  }
+  self.postMessage({ type: 'log', text: label + ' | FAILED after ' + maxSteps + ' steps' });
+  return null;
+}
+
+function goalPartial(upto) {
+  var tgs = [];
+  for (var i = 0; i < upto.cross;   i++) { var e=CROSS_EDGES[i];   tgs.push([e.u,'U'],[e.side,e.sc]); }
+  for (var i = 0; i < upto.corners; i++) { var c=WHITE_CORNERS[i]; tgs.push([c.u,'U'],[c.a,c.ac],[c.b,c.bc]); }
+  for (var i = 0; i < upto.middle;  i++) { var e=MIDDLE_EDGES[i];  tgs.push([e.a,e.ac],[e.b,e.bc]); }
+  return tgs;
+}
+
+function planSolution(initial) {
+  var plan = [];
+  var s = initial;
+  var TOTAL_STAGES = 13;
+  var stageNum = 0;
+
+  function reportStage(label) {
+    stageNum++;
+    self.postMessage({ type: 'progress', current: stageNum, total: TOTAL_STAGES, label: label });
+    self.postMessage({ type: 'log', text: '── ' + label + ' (' + stageNum + '/' + TOTAL_STAGES + ') ──' });
+  }
+
+  function push(stage, alg, moves) {
+    if (!moves || !moves.length) return;
+    plan.push({ stage: stage, alg: alg, moves: moves });
+    for (var i = 0; i < moves.length; i++) s = applyMove(s, moves[i]);
+  }
+
+  // Stage 1: White cross — all 4 edges at once (optimal always <= 8 moves)
+  reportStage('White cross');
+  var mvs1 = idas(s, crossOK, 8, function(st) {
+    var wrong = 0;
+    for (var i = 0; i < CROSS_EDGES.length; i++)
+      if (st[CROSS_EDGES[i].u] !== 'U' || st[CROSS_EDGES[i].side] !== CROSS_EDGES[i].sc) wrong++;
+    return wrong;
+  }, 'Cross');
+  if (!mvs1) return { plan: plan, error: 'White cross search failed' };
+  push('White cross', '', mvs1);
+
+  // Stage 2: White corners — one at a time
+  for (var ci = 1; ci <= 4; ci++) {
+    reportStage('White corner ' + ci + '/4');
+    var tgs2 = goalPartial({ cross: 4, corners: ci, middle: 0 });
+    var goal2 = (function(tgs) {
+      return function(st) { return tgs.every(function(t){ return st[t[0]]===t[1]; }); };
+    })(tgs2);
+    var mvs2 = idas(s, goal2, 12, makeHeuristic(tgs2), 'Corner ' + ci);
+    if (!mvs2) return { plan: plan, error: 'White corner ' + ci + ' search failed' };
+    push('White corners · corner ' + ci + '/4', '', mvs2);
+  }
+
+  // Stage 3: Middle layer — one edge at a time
+  for (var mi = 1; mi <= 4; mi++) {
+    reportStage('Middle edge ' + mi + '/4');
+    var tgs3 = goalPartial({ cross: 4, corners: 4, middle: mi });
+    var goal3 = (function(tgs) {
+      return function(st) { return tgs.every(function(t){ return st[t[0]]===t[1]; }); };
+    })(tgs3);
+    var mvs3 = idas(s, goal3, 12, makeHeuristic(tgs3), 'Middle ' + mi);
+    if (!mvs3) return { plan: plan, error: 'Middle edge ' + mi + ' search failed' };
+    push('Middle layer · edge ' + mi + '/4', '', mvs3);
+  }
+
+  // Stage 4: Yellow cross — BFS over OLL_CROSS applications + D rotations
+  reportStage('Yellow cross');
+  var mvs4 = algBFS(s, function(st){ return f2lOK(st) && yellowCross(st); },
+    ['OLL_CROSS'], 6, 'YellowCross');
+  if (!mvs4) return { plan: plan, error: 'Yellow cross search failed' };
+  push('Yellow cross on D', ALGS.OLL_CROSS, mvs4);
+
+  // Stage 5: Orient corners — BFS over SUNE + anti-SUNE + D rotations
+  reportStage('Yellow face (orient corners)');
+  var mvs5 = algBFS(s, function(st){ return f2lOK(st) && yellowFace(st); },
+    ['SUNE', 'ANTI_SUNE', 'SUNE_L', 'ANTI_SUNE_L', 'H_OLL', 'PI_OLL'], 10, 'YellowFace');
+  if (!mvs5) return { plan: plan, error: 'Yellow face search failed' };
+  push('Orient last-layer corners', ALGS.SUNE, mvs5);
+
+  // Stage 6: Permute corners — BFS over Aa-perm + inverse + D rotations
+  reportStage('Permute last-layer corners');
+  var cornerChecks = [[26,'F'],[15,'R'],[24,'F'],[44,'L'],[17,'R'],[51,'B'],[42,'L'],[53,'B']];
+  var mvs6 = algBFS(s,
+    function(st){ return f2lOK(st) && yellowFace(st) && cornerChecks.every(function(c){ return st[c[0]]===c[1]; }); },
+    ['A_PERM', 'A_PERM_INV'], 6, 'PLLcorners');
+  if (!mvs6) return { plan: plan, error: 'PLL corners search failed' };
+  push('Permute last-layer corners', ALGS.A_PERM, mvs6);
+
+  // Stage 7: Permute edges — BFS over U_PERM + inverse + D rotations
+  reportStage('Permute last-layer edges');
+  var mvs7 = algBFS(s, solved,
+    ['U_PERM', 'U_PERM_INV'], 8, 'PLLedges');
+  if (!mvs7) return { plan: plan, error: 'PLL edges search failed' };
+  push('Permute last-layer edges', ALGS.U_PERM, mvs7);
+
+  return { plan: plan, error: null };
+}
+
+self.onmessage = function(e) {
+  console.log('[Solver Worker] started');
+  self.postMessage({ type: 'log', text: 'Solver started…' });
+  try {
+    var result = planSolution(e.data.state);
+    self.postMessage({ type: 'done', result: result });
+  } catch(err) {
+    self.postMessage({ type: 'error', text: err.message + '\n' + (err.stack || '') });
+  }
+};
+*/}).toString().replace(/^[^\/]*\/\*/, '').replace(/\*\/[^)]*$/, '');
+
+// ── Worker management ─────────────────────────────────────────────────────
+let _worker = null;
+
+function startSolver(state, pauseAtStages) {
+  if (_worker) { _worker.terminate(); _worker = null; }
+  const blob = new Blob([SOLVER_SRC], { type: 'application/javascript' });
+  const url  = URL.createObjectURL(blob);
+  _worker = new Worker(url);
+  URL.revokeObjectURL(url);
+
+  _worker.onmessage = function (e) {
+    const d = e.data;
+    if (d.type === 'log') {
+      info(d.text);
+      console.log('[Solver]', d.text);
+    } else if (d.type === 'progress') {
+      setProgress(d.current, d.total, 'Planning · ' + d.label);
+    } else if (d.type === 'done') {
+      _worker = null;
+      const { plan, error } = d.result;
+      if (error) {
+        showError('Solver failed at: ' + error + ' (' + plan.length + ' of 13 stages completed before giving up). See console for details.');
+        hideProgress();
+        return;
+      }
+      if (!plan.length) { info('Already solved'); hideProgress(); return; }
+      // Planning finished — flash the bar to 100% then hide and start playback.
+      setProgress(13, 13, 'Plan ready');
+      setTimeout(hideProgress, 400);
+      solveQueue = { stages: plan, stageIdx: 0, moveIdx: 0 };
+      solvePaused = pauseAtStages;
+      playNextMove(pauseAtStages);
+    } else if (d.type === 'error') {
+      _worker = null;
+      showError('Worker error: ' + d.text);
+      hideProgress();
+      console.error('[Solver Worker]', d.text);
+    }
+  };
+  _worker.onerror = function (e) {
+    showError('Worker crashed: ' + (e.message || 'unknown error'));
+    hideProgress();
+    console.error('[Worker crash]', e);
+    _worker = null;
+  };
+  _worker.postMessage({ state });
+}
+
+// ── Playback ──────────────────────────────────────────────────────────
+let solveQueue = null;    // {stages: [...], stageIdx, moveIdx}
+let solvePaused = false;  // Next-Stage mode: pause at stage boundaries
+
+function playNextMove(pauseAtStageEnd) {
+  if (!solveQueue) return;
+  const { stages } = solveQueue;
+  if (solveQueue.stageIdx >= stages.length) {
+    info('Cube solved!');
+    solveQueue = null;
+    return;
+  }
+  const stage = stages[solveQueue.stageIdx];
+  if (solveQueue.moveIdx === 0) {
+    const algPart = stage.alg ? ` · ${stage.alg}` : '';
+    info(`${stage.stage}${algPart}\n${stage.moves.join(' ')}`);
+  }
+  if (solveQueue.moveIdx >= stage.moves.length) {
+    solveQueue.stageIdx++;
+    solveQueue.moveIdx = 0;
+    if (pauseAtStageEnd) return;
+    return playNextMove(pauseAtStageEnd);
+  }
+  const m = stage.moves[solveQueue.moveIdx++];
+  turnFace(m[0], m.slice(1), () => playNextMove(pauseAtStageEnd));
+}
+
+window.solveCube = function () {
+  if (turning) return;
+  const state = readStateNormalized();
+  if (state === SOLVED_STATE) { info('Cube is already solved.'); hideProgress(); return; }
+  clearError();
+  info('Planning solution… (check console for detailed logs)');
+  setProgress(0, 0, 'Planning…');
+  startSolver(state, false);
+};
+
+window.nextSolveStage = function () {
+  if (turning) return;
+  if (solveQueue) { playNextMove(true); return; }
+  const state = readStateNormalized();
+  if (state === SOLVED_STATE) { info('Cube is already solved.'); hideProgress(); return; }
+  clearError();
+  info('Planning solution… (check console for detailed logs)');
+  setProgress(0, 0, 'Planning…');
+  startSolver(state, true);
+};
+
+// ── Raycaster helpers ─────────────────────────────────────────────────────
+const raycaster = new THREE.Raycaster();
+const mouse     = new THREE.Vector2();
+
+function pickAt(clientX, clientY) {
+  const r = canvas.getBoundingClientRect();
+  mouse.x =  ((clientX - r.left) / r.width)  * 2 - 1;
+  mouse.y = -((clientY - r.top)  / r.height) * 2 + 1;
+  raycaster.setFromCamera(mouse, camera);
+  const meshes = [];
+  cubelets.forEach(g => g.children.forEach(c => { if (c.isMesh) meshes.push(c); }));
+  return raycaster.intersectObjects(meshes)[0] || null;
+}
+
+function faceFromHit(hit) {
+  const wn = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+  const ax = Math.abs(wn.x), ay = Math.abs(wn.y), az = Math.abs(wn.z);
+  if (ay >= ax && ay >= az) return wn.y > 0 ? 'U' : 'D';
+  if (ax >= az)              return wn.x > 0 ? 'R' : 'L';
+  return wn.z > 0 ? 'F' : 'B';
+}
+
+// ── SVG rotation hint ─────────────────────────────────────────────────────
+const hintEl   = document.getElementById('rot-hint');
+const arcCW    = document.getElementById('arc-cw');
+const arcCCW   = document.getElementById('arc-ccw');
+const HALF_SVG = 45; // offset so svg is centred on cursor
+
+function showHint(cx, cy, angle) {
+  if (Math.abs(angle) < 0.07) { hintEl.style.display = 'none'; return; }
+  hintEl.style.display = 'block';
+  hintEl.style.left = (cx - HALF_SVG) + 'px';
+  hintEl.style.top  = (cy - HALF_SVG) + 'px';
+  arcCW .setAttribute('display', angle > 0 ? 'block' : 'none');
+  arcCCW.setAttribute('display', angle < 0 ? 'block' : 'none');
+}
+function hideHint() {
+  hintEl.style.display = 'none';
+  arcCW .setAttribute('display', 'none');
+  arcCCW.setAttribute('display', 'none');
+}
+
+// ── Drag-to-rotate state ──────────────────────────────────────────────────
+// phase:'pending' — pointerdown captured, waiting for enough movement
+// phase:'active'  — direction committed, pivot is live
+let drag = null;
+
+const DRAG_THRESHOLD = 14;  // px before committing to a direction
+const DRAG_SCALE     = 160; // px for a full 90° turn
+
+// Return the cubelet group position (cx,cy,cz in ±1 cube-space) from a raycast hit.
+function getHitCubeletPos(hit) {
+  const grp = hit.object.parent; // sticker/body mesh → cubelet Group
+  const p   = new THREE.Vector3();
+  grp.getWorldPosition(p);
+  return {
+    cx: Math.round(p.x / GAP),
+    cy: Math.round(p.y / GAP),
+    cz: Math.round(p.z / GAP),
+  };
+}
+
+// Classify a drag vector into one of four directions.
+// H = horizontal, V = vertical
+// D1 = "\" diagonal (dx & dy same sign), D2 = "/" diagonal (opposite sign)
+function classifyDrag(dx, dy) {
+  const adx = Math.abs(dx), ady = Math.abs(dy);
+  if (adx > ady * 1.73) return 'H';  // within ~30° of horizontal
+  if (ady > adx * 1.73) return 'V';  // within ~30° of vertical
+  return (dx > 0) === (dy > 0) ? 'D1' : 'D2';
+}
+
+// Signed distance along the gesture's natural axis.
+function dragDist(dx, dy, moveDir) {
+  if (moveDir === 'H')  return dx;
+  if (moveDir === 'V')  return -dy;          // screen-y down = cube-y down, so flip
+  if (moveDir === 'D1') return (dx + dy) / 2; // "\" axis: right-down is positive
+  /* D2 */              return (dx - dy) / 2; // "/" axis: right-up is positive
+}
+
+// Given a drag direction and the hit cubelet's cube-space coordinates,
+// return { face, dir } where dir=+1 means positive rawAngle = CW for that face.
+function chooseFace(moveDir, cx, cy, cz) {
+  if (moveDir === 'H') {
+    // Horizontal → turn a horizontal layer; layer picked by y position
+    const face = cy ===  1 ? 'U' : cy === 0 ? 'E' : 'D';
+    // Drag RIGHT: U CW (dir=+1). E and D spin the opposite way from U for the
+    // same visual rightward motion (they live below the axis).
+    const dir  = face === 'U' ? -1 : 1;
+    return { face, dir };
+  }
+  if (moveDir === 'V') {
+    // Vertical → turn a vertical layer; layer picked by x position
+    const face = cx ===  1 ? 'R' : cx === 0 ? 'M' : 'L';
+    // Drag UP (-dy positive): R CW (dir=+1). M (same direction as L) and L
+    // spin the opposite way from R.
+    const dir  = face === 'R' ? 1 : -1;
+    return { face, dir };
+  }
+  // Diagonal → turn a z-slice; slice picked by z position
+  const face = cz ===  1 ? 'F' : cz === 0 ? 'S' : 'B';
+  // D1 "\" right-down = F CW, S CW, B' (B appears to rotate CW from screen).
+  // D2 "/" right-up  = F CCW, S CCW, B CW.
+  // dir=+1 means positive dragDist yields CW for this face's applyRot convention.
+  let dir;
+  if (face === 'F' || face === 'S') {
+    dir = moveDir === 'D1' ? 1 : -1;
+  } else {
+    // Back face is visually inverted relative to screen-space diagonal
+    dir = moveDir === 'D1' ? -1 : 1;
+  }
+  return { face, dir };
+}
+
+function startFaceDrag(e, hit) {
+  const { cx, cy, cz } = getHitCubeletPos(hit);
+  controls.enabled = false;
+  canvas.setPointerCapture(e.pointerId);
+  canvas.style.cursor = 'grabbing';
+  turning = true; // block buttons / other drags while touch is active
+  drag = { phase: 'pending', startX: e.clientX, startY: e.clientY, cx, cy, cz };
+}
+
+function commitDrag(dx, dy) {
+  const moveDir        = classifyDrag(dx, dy);
+  const { face, dir }  = chooseFace(moveDir, drag.cx, drag.cy, drag.cz);
+  const pivot          = new THREE.Group();
+  scene.add(pivot);
+  const layer = [];
+  cubelets.forEach(c => { if (layerFilter(c, face)) { layer.push(c); pivot.attach(c); } });
+  drag = { ...drag, phase: 'active', face, dir, moveDir, pivot, layer, rawAngle: 0, lastTickBin: 0 };
+  playClick();
+}
+
+function updateFaceDrag(e) {
+  const dx = e.clientX - drag.startX;
+  const dy = e.clientY - drag.startY;
+
+  if (drag.phase === 'pending') {
+    if (Math.sqrt(dx * dx + dy * dy) < DRAG_THRESHOLD) return;
+    commitDrag(dx, dy);
+  }
+
+  const dist = dragDist(dx, dy, drag.moveDir);
+  let raw = dist * drag.dir / DRAG_SCALE * (Math.PI / 2);
+  raw = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, raw));
+  drag.rawAngle = raw;
+  applyRot(drag.pivot, drag.face, raw);
+  showHint(e.clientX, e.clientY, raw);
+
+  // Ratchet ticks: fire a soft click each time we cross a ~18° detent line,
+  // matching the feel of a real cube's internal mechanism.
+  const TICK_STEP = Math.PI / 10;
+  const bin = Math.floor(raw / TICK_STEP);
+  if (bin !== drag.lastTickBin) {
+    playClick(2.2, 2400 + Math.random() * 500);
+    drag.lastTickBin = bin;
+  }
+}
+
+function releaseFaceDrag(e) {
+  canvas.releasePointerCapture(e.pointerId);
+
+  // Tap with no meaningful drag — just clean up
+  if (drag.phase === 'pending') {
+    drag = null;
+    controls.enabled = true;
+    turning = false;
+    canvas.style.cursor = 'default';
+    return;
+  }
+
+  const { face, pivot, layer, rawAngle } = drag;
+  drag = null;
+  hideHint();
+  controls.enabled = true;
+  canvas.style.cursor = 'default';
+
+  const target = Math.abs(rawAngle) >= Math.PI / 4
+    ? Math.sign(rawAngle) * Math.PI / 2
+    : 0;
+
+  const from     = rawAngle;
+  const duration = 200;
+  let   t0       = null;
+
+  function snap(ts) {
+    if (!t0) t0 = ts;
+    const t = Math.min((ts - t0) / duration, 1);
+    applyRot(pivot, face, from + easeInOut(t) * (target - from));
+    if (t < 1) { requestAnimationFrame(snap); return; }
+    finalizePivot(pivot, layer);
+    turning = false;
+  }
+  requestAnimationFrame(snap);
+}
+
+// ── Pointer event listeners (registered before OrbitControls) ─────────────
+function attachPointerListeners() {
+  // Hover: change cursor to 'grab' when over cube
+  canvas.addEventListener('pointermove', e => {
+    if (drag) {
+      updateFaceDrag(e);
+      return;
+    }
+    if (turning) return;
+    const hit = pickAt(e.clientX, e.clientY);
+    canvas.style.cursor = hit ? 'grab' : 'default';
+  });
+
+  canvas.addEventListener('pointerdown', e => {
+    if (turning) return;
+    const hit = pickAt(e.clientX, e.clientY);
+    if (!hit) return; // empty space → let OrbitControls orbit
+    // Block OrbitControls from seeing this event
+    e.stopImmediatePropagation();
+    startFaceDrag(e, hit);
+  });
+
+  canvas.addEventListener('pointerup', e => {
+    if (!drag) return;
+    releaseFaceDrag(e);
+  });
+
+  canvas.addEventListener('pointercancel', e => {
+    if (!drag) return;
+    if (drag.phase === 'active') {
+      const { face, pivot, layer } = drag;
+      applyRot(pivot, face, 0);
+      finalizePivot(pivot, layer);
+    }
+    drag = null;
+    hideHint();
+    controls.enabled = true;
+    turning = false;
+    canvas.style.cursor = 'default';
+  });
+}
+
+// ── Render loop ───────────────────────────────────────────────────────────
+function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+  renderer.render(scene, camera);
+}
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+buildCube();
+animate();
+
+// Reflect persisted sound preference in the button label.
+(function () {
+  const btn = document.getElementById('soundBtn');
+  if (btn) btn.textContent = 'Sound: ' + (soundMuted ? 'Off' : 'On');
+})();
+</script>
+</body>
+</html>
